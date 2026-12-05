@@ -56,12 +56,12 @@ fn niceStep(range: f32, targetTicks: f32) f32 {
 }
 
 fn smallTick(gpa: Allocator, value: f32) ![:0]const u8 {
-    const intDigits: u32 = @intFromFloat(@ceil(std.math.log10(value)));
+    const intDigits: u32 = if (@abs(value) < 1.0) 0 else @intFromFloat(@ceil(std.math.log10(value)));
     const subDigits = @min(intDigits, 5);
     const floatDigits = 5 - subDigits;
-    std.debug.print("{}\n", .{floatDigits});
-    std.debug.print("{} {}\n", .{ value, value - @round(value) });
-    std.debug.print("{}\n", .{std.math.approxEqAbs(f32, 0.0, value - @round(value), 0.000001)});
+    // std.debug.print("{}\n", .{floatDigits});
+    // std.debug.print("{} {}\n", .{ value, value - @round(value) });
+    // std.debug.print("{}\n", .{std.math.approxEqAbs(f32, 0.0, value - @round(value), 0.000001)});
     return if (std.math.approxEqAbs(f32, 0.0, value - @round(value), 0.000001))
         try std.fmt.allocPrintSentinel(gpa, "{}", .{value}, 0)
     else
@@ -112,7 +112,7 @@ fn drawYTick(
     const tickStr = try smallTick(gpa, value);
     defer gpa.free(tickStr);
 
-    std.debug.print("{s}\n", .{tickStr});
+    // std.debug.print("{s}\n", .{tickStr});
 
     const info = rl.measureTextEx(font, tickStr, 20, 2);
     rl.imageDrawTextEx(
@@ -313,7 +313,6 @@ fn readGraph(reader: *std.Io.Reader, gpa: Allocator) !void {
             try expectStr(reader, "arrow.dy:");
             const dyStr = try reader.takeDelimiterExclusive('\n');
             _ = try reader.take(1);
-            std.debug.print("dy: {s}\n", .{dyStr});
             const dy = try std.fmt.parseFloat(f32, dyStr);
 
             if (try matchesNext(reader, "style.color:")) {
@@ -399,7 +398,6 @@ fn readGraph(reader: *std.Io.Reader, gpa: Allocator) !void {
         defer gpa.free(titleZ);
         const info = rl.measureTextEx(font, titleZ, 30, 2);
         const totalWidth = mainWidth + leftExtra + hpad * 2 + ihpad * 2;
-        std.debug.print("{s}\n", .{titleZ});
         rl.imageDrawTextEx(
             &img,
             font,
@@ -417,7 +415,6 @@ fn readGraph(reader: *std.Io.Reader, gpa: Allocator) !void {
         const info = rl.measureTextEx(font, titleZ, 20, 2);
         const totalWidth = mainWidth + leftExtra + hpad * 2 + ihpad * 2;
         const totalHeight = mainHeight + vpad * 2 + ivpad * 2;
-        std.debug.print("{s}\n", .{titleZ});
         rl.imageDrawTextEx(
             &img,
             font,
@@ -432,7 +429,6 @@ fn readGraph(reader: *std.Io.Reader, gpa: Allocator) !void {
     if (ylabel.len != 0) {
         const titleZ = try gpa.dupeSentinel(u8, ylabel, 0);
         defer gpa.free(titleZ);
-        std.debug.print("ylabel {s}\n", .{titleZ});
 
         // raylib's ImageDrawTextPro is an unimplemented stub, so render the
         // text to a temporary image, rotate it, then blit it into place.
@@ -483,8 +479,6 @@ fn readGraph(reader: *std.Io.Reader, gpa: Allocator) !void {
             try drawYTick(&img, font, gpa, maxY, plotTop, plotLeft, plotRight, tickLength);
         }
     }
-
-    std.debug.print("w, h: {}, {}\n", .{ mainWidth, mainHeight });
 
     const colors: []const rl.Color = &[_]rl.Color{
         .green,
@@ -636,9 +630,6 @@ fn readGraph(reader: *std.Io.Reader, gpa: Allocator) !void {
 
         const dir = p2.subtract(p1).normalize();
 
-        const angle = std.math.atan2(dir.y, -dir.x);
-        std.debug.print("AN ANGLE: {}\n", .{angle * 180 / std.math.pi});
-        std.debug.print("AN ANGLE: {}\n", .{dir});
         const dirLeft = dir.rotate(30.0 * std.math.pi / 180.0);
         const dirRight = dir.rotate(-30 * std.math.pi / 180.0);
 
