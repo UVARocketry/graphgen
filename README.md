@@ -175,10 +175,12 @@ Then for each field:
 <valueCount>
 ```
 
-followed in `raw` mode by a literal `!`, `valueCount * 4` bytes of raw `f32`
+followed in `raw` mode by a marker byte (`#` for 4-byte-aligned zero-copy values,
+or `!` for unaligned values), `valueCount * 4` bytes of raw `f32`
 (little-endian on typical targets), and a newline. In `human` mode the values are
 plain text lines instead. Fields may be written in any order: they are matched by
-name. `debug_out_v2_small.txt` is an example.
+name. `debug_out_v2_small.txt` is an example. See `docs/DATAFILES.md` for the
+full format and why it is fast.
 
 ## `.graph` language
 
