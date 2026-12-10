@@ -93,6 +93,13 @@ pub const BytecodeOp = packed struct(u8) {
             current,
             prev,
 
+            pub fn isGlobal(s: AccessType) bool {
+                return switch (s) {
+                    .first, .last, .min, .max, .mean => true,
+                    .current, .prev => false,
+                };
+            }
+
             pub fn toSaveType(s: AccessType) SaveTypes {
                 return switch (s) {
                     .first => .first,
@@ -316,6 +323,30 @@ pub const BytecodeReader = struct {
         const v: *align(1) const T = @ptrCast(slice);
 
         return v.*;
+    }
+};
+
+pub const KeyrefUse = struct {
+    keyrefId: u32,
+    access: BytecodeOp.PushTypes.AccessType,
+    /// Set when an enclosing axis reduction turns this keyref access into a
+    /// whole-window reduction (for example `!#axis:max`).
+    forcedGlobal: bool = false,
+
+    pub fn isGlobal(self: KeyrefUse) bool {
+        return self.forcedGlobal or self.access.isGlobal();
+    }
+};
+
+pub const KeyrefAnalysis = struct {
+    uses: std.ArrayList(KeyrefUse) = .empty,
+    /// True if the bytecode contains constructs (`sp_if` and the comparison
+    /// gates) whose result can be NaN even when every referenced keyref has data
+    /// for the frame.
+    impure: bool = false,
+
+    pub fn deinit(self: *KeyrefAnalysis, alloc: std.mem.Allocator) void {
+        self.uses.deinit(alloc);
     }
 };
 
@@ -1360,6 +1391,97 @@ pub const BytecodeInterpreter = struct {
         return value;
     }
 
+    fn collectKeyrefsInner(
+        self: *BytecodeInterpreter,
+        alloc: std.mem.Allocator,
+        range: BytecodeRef,
+        force_global: bool,
+        visited: *std.AutoHashMapUnmanaged(u64, void),
+        out: *KeyrefAnalysis,
+    ) !void {
+        const key: u64 = (@as(u64, range.start) << 32) |
+            (@as(u64, range.len) << 16) |
+            @intFromBool(force_global);
+        if (visited.contains(key)) return;
+        try visited.put(alloc, key, {});
+
+        const end = range.start + range.len;
+        var ip: u32 = range.start;
+        while (ip < end) {
+            const op = self.reader.eatOp(&ip);
+            if (op.isKeyref) {
+                switch (op.rest.keyref.tp) {
+                    .keyref => {
+                        const arg = self.reader.eatPushArgs(.keyref, &ip);
+                        const access = op.rest.keyref.rest.keyref;
+                        var already = false;
+                        for (out.uses.items) |use| {
+                            if (use.keyrefId == arg.keyrefId and
+                                use.access == access and
+                                use.forcedGlobal == force_global)
+                            {
+                                already = true;
+                                break;
+                            }
+                        }
+                        if (!already) {
+                            try out.uses.append(alloc, .{
+                                .keyrefId = arg.keyrefId,
+                                .access = access,
+                                .forcedGlobal = force_global,
+                            });
+                        }
+                    },
+                    .axis => {
+                        const arg = self.reader.eatPushArgs(.axis, &ip);
+                        const access = op.rest.keyref.rest.axis;
+                        try self.collectKeyrefsInner(
+                            alloc,
+                            arg,
+                            force_global or access.isGlobal(),
+                            visited,
+                            out,
+                        );
+                    },
+                    .value, .fn_arg => {
+                        ip += BytecodeReader.getTypeSizeForPush(op.rest.keyref.tp);
+                    },
+                }
+            } else {
+                switch (op.rest.operation) {
+                    .call => {
+                        const args = self.reader.eatType(BytecodeOp.OpTypes.FnCallArgs, &ip);
+                        try self.collectKeyrefsInner(
+                            alloc,
+                            args.bytecode,
+                            force_global,
+                            visited,
+                            out,
+                        );
+                    },
+                    .sp_if, .gte, .gt, .lte, .lt => out.impure = true,
+                    else => {},
+                }
+            }
+        }
+    }
+
+    /// Walks `range` (including nested axis and function bytecode) and appends
+    /// every keyref access it can find to `out`. `force_global` is used when an
+    /// enclosing axis reduction means the keyrefs are evaluated over the whole
+    /// frame window instead of a single frame.
+    pub fn collectKeyrefs(
+        self: *BytecodeInterpreter,
+        alloc: std.mem.Allocator,
+        range: BytecodeRef,
+        force_global: bool,
+        out: *KeyrefAnalysis,
+    ) !void {
+        var visited: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer visited.deinit(alloc);
+        try self.collectKeyrefsInner(alloc, range, force_global, &visited, out);
+    }
+
     pub fn getMaxStackUsage(self: *BytecodeInterpreter, range: BytecodeRef) !u32 {
         var current: u32 = 0;
         var max: u32 = 0;
@@ -2045,10 +2167,11 @@ fn runFilterCase(
         },
     };
 
+    var stack: [16]f32 = undefined;
     interp.setFilterBounds(.{
         .left = .{ .value = ref, .hint = hint },
         .right = .{ .value = ref, .hint = hint },
-    });
+    }, &stack);
 
     return .{ interp.store.leftFrame, interp.store.rightFrame };
 }

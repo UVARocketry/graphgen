@@ -13,6 +13,7 @@ pub const graph = @import("backends/graph.zig");
 const options = @import("options");
 pub const graph_rl = if (options.raylib) @import("backends/graph_raylib.zig") else void;
 pub const transformcsv = @import("backends/transformcsv.zig");
+pub const query_range = @import("backends/query_range.zig");
 pub const types = @import("parse/types.zig");
 pub const parse = @import("parse/parse.zig");
 
@@ -31,6 +32,7 @@ test {
     _ = bc;
     std.testing.refAllDecls(graph);
     std.testing.refAllDecls(transformcsv);
+    std.testing.refAllDecls(query_range);
 }
 
 test "basic add functionality" {

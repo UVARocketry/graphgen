@@ -15,6 +15,7 @@ const interpret = debuggraph_zig.interpret;
 const graph = debuggraph_zig.graph;
 const graph_rl = debuggraph_zig.graph_rl;
 const transformcsv = debuggraph_zig.transformcsv;
+const query_range = debuggraph_zig.query_range;
 // const Res = @import("parse/types.zig").Graphs;
 const parse = debuggraph_zig.parse;
 
@@ -289,6 +290,112 @@ pub fn doTransformCsv(
     const end = std.Io.Clock.awake.now(io);
     const nanos: f64 = @floatFromInt(start.durationTo(end).nanoseconds);
     std.debug.print("transform took {}s\n", .{nanos / 1.0e9});
+}
+
+const QueryRangeArgs = struct {
+    graphFile: []const u8,
+};
+
+pub fn parseQueryRangeArgs(
+    args: []const []const u8,
+    errorStr: *[]const u8,
+) !QueryRangeArgs {
+    var positional: [1][]const u8 = undefined;
+    var positionalCount: usize = 0;
+    var ret: QueryRangeArgs = .{ .graphFile = "" };
+
+    for (args) |arg| {
+        if (std.mem.startsWith(u8, arg, "-")) {
+            errorStr.* = "Unknown option for 'queryrange'";
+            return error.UnknownArgument;
+        } else {
+            if (positionalCount >= positional.len) {
+                errorStr.* = "Too many arguments for 'queryrange'";
+                return error.TooManyArguments;
+            }
+            positional[positionalCount] = arg;
+            positionalCount += 1;
+        }
+    }
+
+    if (positionalCount == 0) {
+        errorStr.* = "No .graph file given to 'queryrange'";
+        return error.MissingArgument;
+    }
+
+    ret.graphFile = positional[0];
+    return ret;
+}
+
+pub fn doQueryRange(
+    io: Io,
+    gpa: Allocator,
+    pageAlloc: Allocator,
+    stdout: *Io.Writer,
+    stderr: *Io.Writer,
+    args: []const []const u8,
+) !void {
+    var errorStr: []const u8 = "";
+    const subArgs = if (args.len >= 3) args[2..] else &.{};
+    const queryArgs = parseQueryRangeArgs(subArgs, &errorStr) catch |e| {
+        try stdout.print("Error from 'queryrange' subcommand!\n  {s}\n", .{errorStr});
+        return e;
+    };
+
+    const graphContents = try f.readFileToString(io, queryArgs.graphFile, pageAlloc);
+    defer pageAlloc.free(graphContents);
+
+    var diagnostic: f.Diagnostic = .{
+        .gpa = gpa,
+        .extraRefs = .empty,
+        .filename = queryArgs.graphFile,
+        .message = &.{},
+        .from = .from(""),
+    };
+    defer diagnostic.deinit();
+
+    errdefer {
+        if (diagnostic.message.len != 0) {
+            diagnostic.print(stderr, graphContents) catch {};
+            stderr.flush() catch {};
+        }
+    }
+
+    var parser: parse.ParserPass1 = .{
+        .bytecodeStream = .{
+            .arr = .empty,
+        },
+        .keyrefTable = .empty,
+        .scope = .empty,
+        .lexer = .init(graphContents),
+        .paramNames = .empty,
+        .bytecodeStarts = .empty,
+    };
+    parser.paramNames = .initBuffer(&parser.paramNameBuf);
+    defer parser.deinit(gpa);
+
+    var parsed = try parser.pass(gpa, graph.Graphs, &diagnostic);
+    defer graph.deinit(gpa, &parsed);
+
+    var cache: bc.ValueCache = .init();
+    defer cache.deinit(gpa);
+
+    var bytecode: bc.BytecodeInterpreter = .{
+        .keyrefNames = parser.keyrefTable.items,
+        .reader = .{
+            .bytecode = parser.bytecodeStream.arr.items,
+        },
+        .datastoreAllocator = gpa,
+        .store = .{
+            .maxFrame = 0,
+            .leftFrame = .nil,
+            .rightFrame = .nil,
+            .frames = &.{},
+            .cache = &cache,
+        },
+    };
+
+    try query_range.run(io, gpa, pageAlloc, &parsed, stdout, &bytecode);
 }
 
 const ansi = struct {
@@ -1302,7 +1409,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (args.len == 1) {
         _ = try stdout.write(
-            "need a subcommand: can have 'plot', 'graph', 'ingest_csv', 'transformcsv', 'keyhelp'\n",
+            "need a subcommand: can have 'plot', 'graph', 'ingest_csv', 'transformcsv', 'queryrange', 'keyhelp'\n",
         );
         return;
     }
@@ -1323,6 +1430,8 @@ pub fn main(init: std.process.Init) !void {
         try doIngestCsv(io, init.gpa, std.heap.page_allocator, stdout, stderr, args);
     } else if (std.mem.eql(u8, subcommand, "transformcsv")) {
         try doTransformCsv(io, init.gpa, std.heap.page_allocator, stdout, stderr, args);
+    } else if (std.mem.eql(u8, subcommand, "queryrange")) {
+        try doQueryRange(io, init.gpa, std.heap.page_allocator, stdout, stderr, args);
     } else if (std.mem.eql(u8, subcommand, "list_keys")) {
         try listKeys(io, init.gpa, std.heap.page_allocator, stdout, args);
     } else if (std.mem.eql(u8, subcommand, "resultsof")) {
